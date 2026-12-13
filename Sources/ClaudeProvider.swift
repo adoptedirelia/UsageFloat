@@ -2,18 +2,25 @@ import Foundation
 
 enum ClaudeProvider {
     static func load() -> MeterReading {
-        let text = ClaudeTerminal.usage() ?? ""
+        guard let executable = ClaudeTerminal.executable else {
+            return MeterReading([], source: "暂无数据", detail: "找不到 Claude Code 命令行工具 claude。",
+                                englishDetail: "Couldn’t find the Claude Code CLI (claude).")
+        }
+        let text = ClaudeTerminal.usage(executable: executable) ?? ""
         if let reading = parse(text) { return reading }
-        let reason: String
+        let reason, english: String
         if text.localizedCaseInsensitiveContains("trust") ||
             ClaudeTerminal.workingDirectory(home: FileManager.default.homeDirectoryForCurrentUser) == nil {
             reason = "未找到可直接打开的 Claude Code 目录。\n请在自己信任的项目中打开 Claude Code，确认 /usage 可用后再刷新。"
+            english = "No trusted Claude Code folder found.\nOpen Claude Code in a project you trust. Verify that /usage works, then refresh."
         } else if text.localizedCaseInsensitiveContains("429") || text.localizedCaseInsensitiveContains("rate limit") {
             reason = "Claude 暂时限制了查询频率。\n请稍后刷新，或在菜单中调长刷新间隔。"
+            english = "Claude is limiting usage checks.\nTry again later or choose a longer refresh interval in the menu."
         } else {
             reason = "暂时无法获取 Claude 订阅额度。\n请检查 Claude Code 登录和网络，确认 /usage 能显示套餐用量后再刷新。"
+            english = "Couldn’t load Claude plan usage.\nCheck your connection and Claude Code sign-in. Verify that /usage shows your plan limits, then refresh."
         }
-        return MeterReading([], source: "暂无数据", detail: reason)
+        return MeterReading([], source: "暂无数据", detail: reason, englishDetail: english)
     }
 
     private static func match(_ pattern: String, _ text: String) -> [String]? {
@@ -36,9 +43,10 @@ enum ClaudeProvider {
             guard let title = match(#"^Current\s+(session|week)(?:\s*\(([A-Za-z0-9 .+&/-]{1,34})\))?\s*:?\s*(.*)$"#, line) else { continue }
             let session = title[1].lowercased() == "session"
             let group = title[2].trimmingCharacters(in: .whitespaces)
-            let weekly = group.isEmpty || group.lowercased() == "all models" ? "全模型" :
-                group.replacingOccurrences(of: #"(?i)\s+only$"#, with: "", options: .regularExpression)
-            let label = session ? "会话 · 5 小时" : weekly + " · 7 天"
+            let allModels = group.isEmpty || group.lowercased() == "all models"
+            let weekly = group.replacingOccurrences(of: #"(?i)\s+only$"#, with: "", options: .regularExpression)
+            let label = session ? "会话 · 5 小时" : (allModels ? "全模型" : weekly) + " · 7 天"
+            let englishLabel = session ? "Session · 5h" : (allModels ? "All models" : weekly) + " · 7d"
             let rest = [title[3]] + Array(lines.dropFirst(i + 1).prefix(3))
             let window = rest.prefix { part in
                 !part.lowercased().hasPrefix("current ") &&
@@ -51,15 +59,19 @@ enum ClaudeProvider {
             let value = String(format: percent == percent.rounded() ? "%.0f%%" : "%.1f%%", percent)
             let reset = resetDate(window, now: now)
             if values[label] == nil { order.append(label) }
-            values[label] = MeterLine(label, value, fraction: percent / 100, reset: reset)
+            values[label] = MeterLine(label, value, fraction: percent / 100, reset: reset, englishTitle: englishLabel)
         }
         guard !order.isEmpty else { return nil }
         let old = text.localizedCaseInsensitiveContains("as of ") ||
                   text.localizedCaseInsensitiveContains("cached usage")
         var note = "来自 Claude Code 的 /usage。会话额度与周额度分别计算，单独列出的模型还受各自的周额度限制。"
-        if old { note += "\nClaude 返回了历史快照，实际用量可能已变化。" }
+        var english = "Claude Code’s /usage command reports separate session and weekly limits. Models listed individually also have their own weekly limits."
+        if old {
+            note += "\nClaude 返回了历史快照，实际用量可能已变化。"
+            english += "\nClaude returned a cached snapshot. Usage may have changed."
+        }
         return MeterReading(order.compactMap { values[$0] }, source: old ? "已用 · 快照" : "额度已用",
-                            detail: note, asOf: old ? nil : now)
+                            detail: note, asOf: old ? nil : now, englishDetail: english)
     }
 
     // The reset can give just a time or include a month and day for a weekly window.

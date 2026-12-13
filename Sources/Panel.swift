@@ -24,29 +24,29 @@ private struct MeasuredBoard: View {
 
 final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let board = Board()
+    private var lang: AppLanguage { board.language }
     private var status: NSStatusItem!
     private var panel: Overlay!
+    private var guideWindow: NSWindow?
+    private var guideHost: NSHostingView<GuideView>?
     private let defaults = UserDefaults.standard
     private var placing = false
     private let positionKey = "topRight"
     private var lastShow = Date.distantPast
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        installMainMenu()
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = status.button {
-            let image = NSImage(systemSymbolName: "chart.bar.fill", accessibilityDescription: "用量速览")
-            image?.isTemplate = true
-            button.image = image
             button.target = self
             button.action = #selector(statusClick)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.toolTip = "用量速览 · 单击显隐，右键打开菜单"
         }
 
         panel = Overlay(contentRect: NSRect(x: 0, y: 0, width: 354, height: 355),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "用量速览"
+        applyLanguage()
+        board.openGuide = { [weak self] in self?.showGuide() }
+        board.onLanguageChange = { [weak self] in self?.applyLanguage() }
         panel.isFloatingPanel = true
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
@@ -59,7 +59,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.delegate = self
         board.onPin = { [weak self] pin in self?.panel.level = pin ? .floating : .normal }
         board.hide = { [weak self] in self?.hide() }
-        board.menu = { [weak self] in self?.showMenu(atStatus: false) }
+        board.menu = { [weak self] in
+            DispatchQueue.main.async { self?.showMenu(atStatus: false) }
+        }
         let view = FirstClickView(rootView: MeasuredBoard(board: board) { [weak self] size in
             DispatchQueue.main.async { self?.resize(to: size) }
         })
@@ -83,29 +85,110 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
 
+    private func applyLanguage() {
+        panel.title = lang.appName
+        guideWindow?.title = lang.setup
+        if let host = guideHost { host.rootView = makeGuide() }
+        let image = NSImage(systemSymbolName: "chart.bar.fill", accessibilityDescription: lang.appName)
+        image?.isTemplate = true
+        status.button?.image = image
+        status.button?.toolTip = lang.pick("用量速览 · 单击显隐，右键打开菜单",
+                                         "UsageFloat · Click to toggle. Right-click for options.")
+        installMainMenu()
+    }
+
+    @objc private func showServices() {
+        board.selected = nil
+        board.managing = true
+        show()
+    }
+
+    private func makeGuide() -> GuideView {
+        GuideView(language: lang, done: { [weak self] in
+            self?.guideWindow?.performClose(nil)
+        }, switchLanguage: { [weak self] in
+            guard let self else { return }
+            self.board.language = self.lang == .chinese ? .english : .chinese
+        })
+    }
+
+    @objc private func closeWindow() {
+        if let window = NSApp.keyWindow, window != panel, window.styleMask.contains(.closable) {
+            window.performClose(nil)
+        } else {
+            hide()
+        }
+    }
+
+    @objc private func showGuide() {
+        if guideWindow == nil {
+            let host = NSHostingView(rootView: makeGuide())
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 570),
+                                  styleMask: [.titled, .resizable, .closable, .miniaturizable],
+                                  backing: .buffered, defer: false)
+            window.contentView = host
+            window.title = lang.setup
+            window.isReleasedWhenClosed = false
+            window.center()
+            guideHost = host
+            guideWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        guideWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func addLanguageMenu(to menu: NSMenu) {
+        // Keep both language names discoverable even if the current UI is unfamiliar.
+        let title = lang.pick("语言 / Language", "Language / 语言")
+        let selector = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        selector.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+        let choices = NSMenu(title: title)
+        for language in AppLanguage.allCases {
+            let item = choices.addItem(withTitle: language.name, action: #selector(changeLanguage(_:)), keyEquivalent: "")
+            item.representedObject = language.rawValue
+            item.target = self
+            item.state = language == lang ? .on : .off
+        }
+        menu.addItem(selector)
+        menu.setSubmenu(choices, for: selector)
+    }
+
+    @objc private func changeLanguage(_ item: NSMenuItem) {
+        guard let key = item.representedObject as? String, let choice = AppLanguage(rawValue: key),
+              choice != lang else { return }
+        // Finish tracking the active menu before rebuilding the app's main menu.
+        DispatchQueue.main.async { [weak self] in self?.board.language = choice }
+    }
+
     private func installMainMenu() {
         let bar = NSMenu()
         let appItem = NSMenuItem()
         bar.addItem(appItem)
-        let menu = NSMenu(title: "用量速览")
+        let menu = NSMenu(title: lang.appName)
         appItem.submenu = menu
-        menu.addItem(withTitle: "关于用量速览", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: lang.pick("关于用量速览", "About UsageFloat"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "显示悬浮窗", action: #selector(show), keyEquivalent: "1").target = self
-        menu.addItem(withTitle: "隐藏悬浮窗", action: #selector(hide), keyEquivalent: "w").target = self
-        menu.addItem(withTitle: "立即刷新", action: #selector(refresh), keyEquivalent: "r").target = self
+        menu.addItem(withTitle: lang.showPanel, action: #selector(show), keyEquivalent: "1").target = self
+        menu.addItem(withTitle: lang.pick("关闭窗口", "Close Window"), action: #selector(closeWindow), keyEquivalent: "w").target = self
+        menu.addItem(withTitle: lang.refresh, action: #selector(refresh), keyEquivalent: "r").target = self
+        menu.addItem(withTitle: lang.services, action: #selector(showServices), keyEquivalent: "").target = self
+        menu.addItem(withTitle: lang.setup, action: #selector(showGuide), keyEquivalent: "").target = self
+        addLanguageMenu(to: menu)
         menu.addItem(.separator())
-        menu.addItem(withTitle: "隐藏用量速览", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        menu.addItem(withTitle: "退出用量速览", action: #selector(quit), keyEquivalent: "q").target = self
+        menu.addItem(withTitle: lang.pick("隐藏用量速览", "Hide UsageFloat"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        menu.addItem(withTitle: lang.quit, action: #selector(quit), keyEquivalent: "q").target = self
         NSApp.mainMenu = bar
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
-        menu.addItem(withTitle: panel.isVisible ? "隐藏悬浮窗" : "显示悬浮窗",
+        menu.addItem(withTitle: panel.isVisible && !NSApp.isHidden ? lang.hidePanel : lang.showPanel,
                      action: #selector(toggle), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "立即刷新", action: #selector(refresh), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "移回屏幕右上角", action: #selector(resetPosition), keyEquivalent: "").target = self
+        menu.addItem(withTitle: lang.refresh, action: #selector(refresh), keyEquivalent: "").target = self
+        menu.addItem(withTitle: lang.resetPosition, action: #selector(resetPosition), keyEquivalent: "").target = self
+        menu.addItem(withTitle: lang.services, action: #selector(showServices), keyEquivalent: "").target = self
+        menu.addItem(withTitle: lang.setup, action: #selector(showGuide), keyEquivalent: "").target = self
+        addLanguageMenu(to: menu)
         return menu
     }
 
@@ -206,23 +289,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             (list ?? menu).addItem(item)
             return item
         }
-        if atStatus { _ = add(panel.isVisible ? "隐藏悬浮窗" : "显示悬浮窗", #selector(toggle)) }
-        _ = add("始终置顶", #selector(pin), checked: board.pinned)
-        _ = add("精简模式", #selector(mini), checked: board.mini)
-        _ = add("移回屏幕右上角", #selector(resetPosition))
+        if atStatus { _ = add(panel.isVisible && !NSApp.isHidden ? lang.hidePanel : lang.showPanel, #selector(toggle)) }
+        _ = add(lang.pinned, #selector(pin), checked: board.pinned)
+        _ = add(lang.pick("精简模式", "Compact View"), #selector(mini), checked: board.mini)
+        _ = add(lang.resetPosition, #selector(resetPosition))
         menu.addItem(.separator())
-        _ = add("立即刷新", #selector(refresh))
+        _ = add(lang.refresh, #selector(refresh))
         let intervals = NSMenu()
         for minutes in [1, 3, 5, 15, 0] {
-            let item = add(minutes == 0 ? "仅手动" : "每 \(minutes) 分钟", #selector(updateInterval(_:)),
+            let item = add(lang.interval(minutes), #selector(updateInterval(_:)),
                            checked: board.interval == minutes * 60, to: intervals)
             item.tag = minutes * 60
         }
-        let holder = NSMenuItem(title: "刷新间隔", action: nil, keyEquivalent: "")
+        let holder = NSMenuItem(title: lang.pick("刷新间隔", "Refresh Interval"), action: nil, keyEquivalent: "")
         menu.addItem(holder)
         menu.setSubmenu(intervals, for: holder)
+        menu.addItem(withTitle: lang.services, action: #selector(showServices), keyEquivalent: "").target = self
+        menu.addItem(withTitle: lang.setup, action: #selector(showGuide), keyEquivalent: "").target = self
+        addLanguageMenu(to: menu)
         menu.addItem(.separator())
-        _ = add("退出用量速览", #selector(quit))
+        _ = add(lang.quit, #selector(quit))
         if atStatus, let button = status.button {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
         } else {

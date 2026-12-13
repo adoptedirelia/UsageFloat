@@ -40,47 +40,60 @@ extension MeterReading {
     }
 }
 
-enum Format {
-    static func clock(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f.string(from: date)
-    }
-
-    static func date(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "M 月 d 日 HH:mm"
-        return f.string(from: date)
-    }
-
-    static func remaining(_ reset: Date?, at now: Date) -> String {
-        guard let reset else { return "—" }
-        let t = reset.timeIntervalSince(now)
-        guard t > 0 else { return "待刷新" }
-        if t < 60 { return "<1分" }
-        let m = Int(t / 60)
-        if m < 60 { return "\(m)分" }
-        if m < 1440 { return "\(m / 60)时" + (m % 60 == 0 ? "" : "\(m % 60)分") }
-        return "\(m / 1440)天" + (m / 60 % 24 == 0 ? "" : "\(m / 60 % 24)时")
-    }
-}
-
 final class Board: ObservableObject {
     @Published private(set) var data = [Service: MeterReading]()
     @Published private(set) var busy = Set<Service>()
     @Published private(set) var now = Date()
     @Published private(set) var checked: Date?
+    @Published var language = AppLanguage.initial() {
+        didSet {
+            UserDefaults.standard.set(language.rawValue, forKey: AppLanguage.preferenceKey)
+            onLanguageChange?()
+        }
+    }
+    var onLanguageChange: (() -> Void)?
+    func reading(_ service: Service) -> MeterReading? { data[service]?.localized(language) }
+
+    @Published var managing = false
+    @Published private(set) var disabled = Set(
+        (UserDefaults.standard.stringArray(forKey: "disabledServices") ?? []).compactMap(Service.init(rawValue:))
+    )
+    static func visibleServices(in data: [Service: MeterReading], disabled: Set<Service>, at now: Date) -> [Service] {
+        Service.allCases.filter { service in
+            !disabled.contains(service) && data[service]?.lines.contains {
+                $0.fraction != nil && ($0.reset ?? .distantFuture) > now
+            } == true
+        }
+    }
+
+    var visibleServices: [Service] { Self.visibleServices(in: data, disabled: disabled, at: now) }
+
+    func setEnabled(_ enabled: Bool, for service: Service) {
+        guard enabled == disabled.contains(service) else { return }
+        if enabled {
+            disabled.remove(service)
+            if !busy.contains(service) { load(service) }
+        } else {
+            disabled.insert(service)
+            data.removeValue(forKey: service)
+            if selected == service { selected = nil }
+        }
+        UserDefaults.standard.set(disabled.map(\.rawValue).sorted(), forKey: "disabledServices")
+    }
+
+    var openGuide: (() -> Void)?
+
     @Published var selected: Service?
     @Published var pinned = UserDefaults.standard.object(forKey: "pin") as? Bool ?? true {
         didSet { UserDefaults.standard.set(pinned, forKey: "pin"); onPin?(pinned) }
     }
     @Published var mini = UserDefaults.standard.bool(forKey: "mini") {
-        didSet { UserDefaults.standard.set(mini, forKey: "mini"); selected = nil }
+        didSet { UserDefaults.standard.set(mini, forKey: "mini"); selected = nil; managing = false }
     }
     @Published var interval = UserDefaults.standard.object(forKey: "interval") as? Int ?? 180 {
         didSet { UserDefaults.standard.set(interval, forKey: "interval") }
     }
-    var isSmall: Bool { mini && selected == nil }
+    var isSmall: Bool { mini && selected == nil && !managing && !visibleServices.isEmpty }
     var onPin: ((Bool) -> Void)?
     var hide: (() -> Void)?
     var menu: (() -> Void)?
@@ -110,7 +123,8 @@ final class Board: ObservableObject {
     func refresh() {
         guard busy.isEmpty else { return }
         now = Date()
-        Service.allCases.forEach(load)
+        Service.allCases.filter { !disabled.contains($0) }.forEach(load)
+        if busy.isEmpty { checked = now }
     }
 
     private func load(_ service: Service) {
@@ -121,14 +135,11 @@ final class Board: ObservableObject {
                 guard let self else { return }
                 self.now = Date()
                 self.busy.remove(service)
-                if reading.lines.isEmpty, let previous = self.data[service], let asOf = previous.asOf,
-                   self.now.timeIntervalSince(asOf) < 1800,
-                   previous.lines.contains(where: { ($0.reset ?? .distantFuture) > self.now }) {
-                    let valid = previous.lines.filter { ($0.reset ?? .distantFuture) > self.now }
-                    self.data[service] = MeterReading(valid, source: "已用 · 快照",
-                        detail: reading.detail + "\n当前显示最近一次成功读取的额度。", asOf: asOf)
-                } else {
+                if !self.disabled.contains(service) {
                     self.data[service] = reading
+                    if self.selected == service && !self.visibleServices.contains(service) {
+                        self.selected = nil
+                    }
                 }
                 if self.busy.isEmpty { self.checked = self.now }
             }

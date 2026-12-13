@@ -14,5 +14,11 @@ fi
 /usr/bin/install -m 755 .build/UsageFloat "$target/MacOS/UsageFloat"
 /bin/cp Resources/UsageFloat.icns "$target/Resources/"
 /bin/cp Resources/Info.plist "$target/"
+/bin/cp docs/SETUP.md docs/SETUP.zh-CN.md "$target/Resources/"
+for folder in Resources/*.lproj; do
+  /usr/bin/plutil -lint "$folder/InfoPlist.strings"
+  mkdir -p "$target/Resources/${folder:t}"
+  /bin/cp "$folder/InfoPlist.strings" "$target/Resources/${folder:t}/"
+done
 /usr/bin/codesign --force --sign - "用量速览.app"
 /usr/bin/codesign --verify --strict --verbose=2 "用量速览.app"

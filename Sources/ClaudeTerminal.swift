@@ -30,13 +30,15 @@ enum ClaudeTerminal {
         return nil
     }
 
-    static func usage() -> String? {
+    static var executable: URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let possible = [home.appendingPathComponent(".local/bin/claude").path,
                         "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
-        guard let binary = possible.first(where: FileManager.default.isExecutableFile(atPath:)) else {
-            return nil
-        }
+        return possible.first(where: FileManager.default.isExecutableFile(atPath:)).map { URL(fileURLWithPath: $0) }
+    }
+
+    static func usage(executable: URL) -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
         var parent: Int32 = -1
         var child: Int32 = -1
         var size = winsize(ws_row: 64, ws_col: 140, ws_xpixel: 0, ws_ypixel: 0)
@@ -46,7 +48,7 @@ enum ClaudeTerminal {
         defer { close(parent); try? tty.close() }
 
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: binary)
+        task.executableURL = executable
         guard let cwd = workingDirectory(home: home) else { return nil }
         task.currentDirectoryURL = cwd
         task.arguments = ["--safe-mode", "--ax-screen-reader", "--no-chrome", "/usage"]
